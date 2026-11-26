@@ -319,8 +319,20 @@
   /* ===================== efectos (misma lógica que Tesorería) ===================== */
   function lineasCobro(d) {
     var pagos = d.invoiceOutPayments || [], out = [];
+    /* Pagarés agrupados (un pagaré que paga varias facturas, p. ej. Edificios Complejos): no tienen invoiceId,
+       tienen «allocations» con lo que va a cada factura. Salen una vez, con su importe real, y sus facturas
+       ya no salen como pendientes enteras. */
+    var agrup = pagos.filter(function (p) { return !p.invoiceId && Array.isArray(p.allocations) && p.allocations.length; });
+    var cubierta = {}; agrup.forEach(function (p) { p.allocations.forEach(function (a) { cubierta[a.invoiceId] = true; }); });
+    var fra = {}; (d.invoicesOut || []).forEach(function (inv) { fra[inv.id] = inv; });
+    agrup.forEach(function (p) {
+      var nums = [], quien = p.clientId;
+      p.allocations.forEach(function (a) { var f = fra[a.invoiceId]; if (f) { if (nums.indexOf(f.number) < 0) nums.push(f.number); if (!quien) quien = f.clientId; } });
+      out.push({ who: quien, num: nums.join(', ') + (p.effectNumber ? ' · nº ' + p.effectNumber : ''), amount: num(p.amount), due: fecha(p.dueDate), method: p.method || 'Pagaré', done: si(p.collected) });
+    });
     (d.invoicesOut || []).forEach(function (inv) {
       var propias = pagos.filter(function (p) { return p.invoiceId === inv.id; });
+      if (!propias.length && cubierta[inv.id]) return;
       var ls = propias.length ? propias : [{ amount: inv.amount, dueDate: inv.dueDate, method: inv.paymentMethod, collected: inv.collected }];
       ls.forEach(function (l) { out.push({ who: inv.clientId, num: inv.number, amount: num(l.amount), due: fecha(l.dueDate), method: l.method || inv.paymentMethod || '', done: si(l.collected) }); });
     });
