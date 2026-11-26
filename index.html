@@ -110,6 +110,10 @@
   .warnline { background: var(--critical-bg); color: var(--critical); border-radius: 6px; padding: 7px 10px; font-size: 13px; margin-bottom: 8px; }
   .warnline a { color: inherit; font-weight: 600; }
   .empty { color: var(--ink-soft); font-size: 13.5px; padding: 6px 0; }
+  /* plazo de facturación según contrato, dentro de cada albarán pendiente */
+  .plazo { display: block; margin-top: 3px; font-size: 12.5px; font-weight: 600; }
+  .plazo small { display: block; font-weight: 400; color: var(--ink-faint); font-size: 11.5px; }
+  .plazo.ok { color: var(--income); } .plazo.amber { color: var(--warn); } .plazo.red { color: var(--critical); } .plazo.info { color: var(--info); }
   .later { border-style: dashed; }
   .later p { margin: 0; color: var(--ink-soft); font-size: 13.5px; }
 
@@ -364,6 +368,65 @@
     el.innerHTML = html;
   }
 
+  /* ===================== plazo para facturar según el contrato ===================== */
+  /* Las reglas están en la pestaña «clientContracts» de datt, campo «invoiceDeadlineRule».
+     Las facturas se envían y se reciben el mismo día que se emiten, así que el límite es
+     el último día en que se puede EMITIR la factura sin que el cobro se retrase un mes. */
+  function plazoFactura(fechaAlb, regla) {
+    if (!regla || regla.type === 'none' || !isoOk(fechaAlb)) return null;
+    var ultimoDia = function (y, m) { return new Date(Date.UTC(y, m + 1, 0, 12)).getUTCDate(); };
+    var dia = function (y, m, d) {           /* el día pedido, o el último del mes si no existe (30 de febrero → 28) */
+      var n = new Date(Date.UTC(y, m, 1, 12)), y2 = n.getUTCFullYear(), m2 = n.getUTCMonth();
+      return new Date(Date.UTC(y2, m2, Math.min(d, ultimoDia(y2, m2)), 12));
+    };
+    var iso = function (x) { return x.toISOString().slice(0, 10); };
+    var p = fechaAlb.split('-'), y = +p[0], m = +p[1] - 1, d = +p[2];
+    var limite = null, desde = null;
+    switch (regla.type) {
+      case 'sameMonthDay': limite = dia(y, m, regla.lastDay); break;                       /* antes del día X del MISMO mes (Anfrasa) */
+      case 'nextMonthDay': limite = dia(y, m + 1, regla.lastDay); break;                   /* hasta el día X del mes siguiente (ASCH, Cartuja, SPES) */
+      case 'nextMonthWindow': desde = dia(y, m + 1, regla.fromDay); limite = dia(y, m + 1, regla.lastDay); break; /* solo del día A al B (Serrot) */
+      case 'monthDay': limite = d <= regla.lastDay ? dia(y, m, regla.lastDay) : dia(y, m + 1, regla.lastDay); break; /* antes del día X de cada mes (UTE El Ejido) */
+      case 'entryPlusDaysToDay': {                                                          /* X días desde la entrada y se paga el día fijo siguiente (Felipe Castellano) */
+        var t = new Date(Date.UTC(y, m, d, 12) + regla.days * 864e5);
+        var obj = dia(t.getUTCFullYear(), t.getUTCMonth(), regla.day);
+        if (t.getUTCDate() > regla.day) obj = dia(t.getUTCFullYear(), t.getUTCMonth() + 1, regla.day);
+        limite = new Date(obj.getTime() - regla.days * 864e5); break;
+      }
+      default: return null;
+    }
+    return { limite: iso(limite), desde: desde ? iso(desde) : null };
+  }
+  /* Contratos antiguos que solo traen invoiceDeadlineDay = «antes del día N del mes siguiente» */
+  function reglaDe(k) {
+    if (k.invoiceDeadlineRule) return k.invoiceDeadlineRule;
+    if (k.invoiceDeadlineDay) return { type: 'nextMonthDay', lastDay: k.invoiceDeadlineDay - 1, label: 'Antes del día ' + k.invoiceDeadlineDay + ' del mes siguiente', penalty: 'se cobra un mes más tarde' };
+    return null;
+  }
+  /* albarán → cliente (por el código de MN Gest) → contrato de ese cliente (el de la misma obra, si hay varios) */
+  function contratoDe(a) {
+    var cods = String(parseInt(a.clienteCodigo, 10));
+    var cli = (datos.clients || []).filter(function (c) { return String(c.companyCode) === cods; })[0];
+    if (!cli) return null;
+    var ks = (datos.clientContracts || []).filter(function (k) { return k.clientId === cli.id && reglaDe(k); });
+    if (!ks.length) return null;
+    var obra = String(a.obra || '').toUpperCase();
+    var misma = ks.filter(function (k) { return k.title && obra.indexOf(String(k.title).toUpperCase().slice(0, 12)) >= 0; })[0];
+    return misma || ks.sort(function (x, y) { return String(y.date || '') < String(x.date || '') ? -1 : 1; })[0];
+  }
+  function htmlPlazo(a) {
+    var k = contratoDe(a); if (!k) return '';
+    var regla = reglaDe(k), p = plazoFactura(fecha(a.fecha), regla);
+    if (!p) return '';
+    var lim = p.limite, d = diasHasta(lim), hoy = isoHoy(), cls, txt;
+    var fl = function (s) { var q = s.split('-'); return q[2] + '/' + q[1]; };
+    if (p.desde && hoy < p.desde) { cls = 'info'; txt = 'Facturar entre el ' + fl(p.desde) + ' y el ' + fl(lim) + ' (antes no la admiten)'; }
+    else if (d < 0) { cls = 'red'; txt = 'Plazo pasado el ' + fl(lim) + ': ' + String(regla.penalty || 'se cobra un mes más tarde').toLowerCase(); }
+    else if (d <= 3) { cls = 'amber'; txt = 'Facturar como muy tarde el ' + fl(lim) + (d === 0 ? ' (hoy)' : ' (quedan ' + d + ' día' + (d === 1 ? '' : 's') + ')'); }
+    else { cls = 'ok'; txt = 'Facturar como muy tarde el ' + fl(lim); }
+    return '<span class="plazo ' + cls + '">📅 ' + esc(txt) + '<small>' + esc((regla.label || '') + (k.number ? ' · Contrato ' + k.number : '')) + '</small></span>';
+  }
+
   /* ===================== albaranes pendientes de facturar ===================== */
   /* Los vuelca el PC desde MN Gest a la pestaña «albaranes» de datt cada hora. */
   function pintarAlbaranes() {
@@ -376,13 +439,14 @@
     lista.sort(function (a, b) { return (fecha(a.fecha) || '9') < (fecha(b.fecha) || '9') ? -1 : 1; });
     var total = lista.reduce(function (s, a) { return s + num(a.importe); }, 0);
     var html = head + '<div class="totals"><div class="tot"><span>Albaranes</span><b>' + lista.length + '</b></div><div class="tot"><span>Importe en MN Gest</span><b>' + euros(total) + '</b></div></div>';
+    if (!datos.clientContracts) html += '<div class="warnline">datt no envía la pestaña de contratos: falta añadir «clientContracts» a COLS en el Code.gs para ver los plazos de facturación.</div>';
     html += lista.map(function (a) {
       var n = String(a.numero || a.id || '').replace(/^\d+-0*/, '').replace(/\/\d+$/, '');
       var f = fecha(a.fecha), dias = isoOk(f) ? -diasHasta(f) : null;
       var pills = (si(a.firmado) ? '<span class="pill p-ok">Firmado</span> ' : '<span class="pill p-amber">Sin firma</span> ')
         + (si(a.valorado) ? '' : '<span class="pill p-amber">Sin valorar</span>');
       return '<div class="row"><div class="l"><b>Alb. ' + esc(n) + ' · ' + esc(a.cliente || '—') + '</b><span>' + fmtFecha(f)
-        + (dias == null ? '' : (dias <= 0 ? ' (hoy)' : ' (hace ' + dias + ' día' + (dias === 1 ? '' : 's') + ')')) + (a.obra ? ' · ' + esc(a.obra) : '') + '</span></div>'
+        + (dias == null ? '' : (dias <= 0 ? ' (hoy)' : ' (hace ' + dias + ' día' + (dias === 1 ? '' : 's') + ')')) + (a.obra ? ' · ' + esc(a.obra) : '') + '</span>' + htmlPlazo(a) + '</div>'
         + '<div class="r"><div>' + (num(a.importe) ? euros(num(a.importe)) : '—') + '</div>' + pills + '</div></div>';
     }).join('');
     el.innerHTML = html;
@@ -658,7 +722,11 @@
   /* ===================== datos de prueba ===================== */
   function demo() {
     return {
-      clients: [{ id: 'c1', name: 'Construcciones del Poniente' }, { id: 'c2', name: 'UTE Sede Judicial' }],
+      clients: [{ id: 'c1', name: 'Construcciones del Poniente', companyCode: 901 }, { id: 'c2', name: 'UTE Sede Judicial', companyCode: 902 }],
+      clientContracts: [
+        { id: 'k1', clientId: 'c1', number: 'EJ-01', invoiceDeadlineRule: { type: 'entryPlusDaysToDay', days: 90, day: 22, label: 'Entrada + 90 días, pago el día 22', penalty: 'Se cobra un mes más tarde' } },
+        { id: 'k2', clientId: 'c2', number: 'EJ-02', invoiceDeadlineRule: { type: 'nextMonthWindow', fromDay: 1, lastDay: 10, label: 'Solo del día 1 al 10 del mes siguiente', penalty: 'No la admiten' } }
+      ],
       suppliers: [{ id: 's1', name: 'Mármoles La Viña' }, { id: 's2', name: 'Transportes Jajomiz' }],
       invoicesOut: [
         { id: 'f1', clientId: 'c1', number: '26/0412', amount: 8450.30, dueDate: isoHoy(0), paymentMethod: 'Pagaré' },
@@ -670,8 +738,8 @@
         { id: 'p2', supplierId: 's2', number: '861', amount: 640, dueDate: isoHoy(10) }
       ],
       albaranes: [
-        { id: 'alb301-2026', numero: '00-000301/2026', fecha: isoHoy(0), cliente: 'UTE Sede Judicial', obra: 'OBRA: ejemplo', importe: 1250, firmado: false, valorado: null, pendienteFacturar: true },
-        { id: 'alb289-2026', numero: '00-000289/2026', fecha: isoHoy(-5), cliente: 'Construcciones del Poniente', obra: '', importe: 0, firmado: true, valorado: false, pendienteFacturar: true },
+        { id: 'alb301-2026', numero: '00-000301/2026', fecha: isoHoy(0), clienteCodigo: '902', cliente: 'UTE Sede Judicial', obra: 'OBRA: ejemplo', importe: 1250, firmado: false, valorado: null, pendienteFacturar: true },
+        { id: 'alb289-2026', numero: '00-000289/2026', fecha: isoHoy(-5), clienteCodigo: '901', cliente: 'Construcciones del Poniente', obra: '', importe: 0, firmado: true, valorado: false, pendienteFacturar: true },
         { id: 'alb330-2026', numero: '00-000330/2026', fecha: TRANSPORTE_DESDE, cliente: 'Cliente de ejemplo', obra: 'OBRA: 20 viviendas Huércal', importe: 900, pendienteFacturar: false, transporte: { transportista: 'TRANS D CRUZ', tipo: 'completo', palets: null } },
         { id: 'alb331-2026', numero: '00-000331/2026', fecha: TRANSPORTE_DESDE, cliente: 'Cliente de ejemplo', obra: 'OBRA: Residencia Marbella', importe: 1500, pendienteFacturar: false, transporte: { transportista: 'TRANS JAJOMI / FERMA', tipo: 'palets', palets: 3 } },
         { id: 'alb332-2026', numero: '00-000332/2026', fecha: TRANSPORTE_DESDE, cliente: 'Cliente de ejemplo', obra: 'OBRA: Nave Vícar', importe: 400, pendienteFacturar: false }
