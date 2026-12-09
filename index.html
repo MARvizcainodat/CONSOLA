@@ -565,7 +565,7 @@
       var pill = t ? (t.tipo === 'completo' ? '<span class="pill p-ok">Camión completo</span>' : '<span class="pill p-ok">' + esc(t.palets) + ' palet' + (Number(t.palets) === 1 ? '' : 's') + '</span>') : '';
       var propio = t && t.transportista === PROPIO;
       if (propio) pill += ' <span class="pill p-prop">Sin factura</span>';
-      else if (t && t.factura) pill += ' <span class="pill p-fra">Fra. ' + esc(t.factura) + '</span>';
+      else if (t && t.factura) pill += ' <span class="pill p-fra">Fra. ' + esc(t.factura) + (t.importe != null ? ' · ' + euros(t.importe) : '') + '</span>';
       var ayuda = esc(a.cliente || '') + (propio ? ' · Camión propio: no lleva factura de transportista' : t ? (t.factura ? ' · Clic para cambiar o quitar la factura' : ' · Clic para apuntar la factura del transportista') : '');
       return '<div class="ficha' + (propio ? ' propio' : t && t.factura ? ' fact' : '') + '" draggable="true" data-id="' + esc(a.id) + '"' + (t && !propio ? ' data-asig="1"' : '') + ' title="' + ayuda + '">'
         + '<b>Alb. ' + esc(numAlb(a)) + '</b><span class="f">' + fmtFecha(f) + '</span>'
@@ -573,7 +573,9 @@
     };
     var columna = function (nombre, titulo, cls) {
       var fs = porCol[nombre] || [];
+      var suma = fs.reduce(function (s2, a) { var t = tr[a.id]; return s2 + (t && t.importe ? Number(t.importe) : 0); }, 0);
       return '<div class="col ' + (cls || '') + '" data-col="' + esc(nombre) + '"><h3><span>' + esc(titulo) + '</span><span>' + fs.length + '</span></h3>'
+        + (suma ? '<div class="meta" style="margin:-2px 0 2px">Portes apuntados: <b style="font-family:var(--font-mono);font-weight:500">' + euros(suma) + '</b></div>' : '')
         + (fs.length ? fs.map(ficha).join('') : '<div class="vacio">' + (nombre ? 'Suelta aquí' : 'Todo asignado') + '</div>') + '</div>';
     };
     var html = head + aviso + barra + '<div class="board">' + columna('', 'Sin asignar', 'sin')
@@ -633,35 +635,61 @@
     };
   }
 
-  /* Ventana: nº de la factura del transportista en la que viene este albarán */
+  /* Ventana: nº de la factura del transportista y lo que ha cobrado por este porte.
+     Se escribe el precio del porte tal cual viene en la factura; la consola le suma el
+     recargo de combustible (RDL 3/2022, ahora 22 %) y guarda las tres cosas. */
+  var RECARGO_KEY = 'consolaRecargoPorte';
+  var recargoGuardado = function () { try { var v = localStorage.getItem(RECARGO_KEY); return v == null ? 22 : Number(v); } catch (e) { return 22; } };
+  var r2 = function (x) { return Math.round(x * 100) / 100; };
   function pedirFactura(id) {
     var a = (datos.albaranes || []).filter(function (x) { return x.id === id; })[0];
     var t = a && a.transporte;
     if (!t || !t.transportista || t.transportista === PROPIO) return;
     ocupado = true;
+    var pct = t.recargoPct != null ? t.recargoPct : recargoGuardado();
     $('modalRoot').innerHTML = '<div class="modal"><div class="box"><h3>Alb. ' + esc(numAlb(a)) + ' · ' + esc(t.transportista) + '</h3>'
-      + '<p>' + esc(obraCorta(a.obra) || a.cliente || '') + '<br>Apunta el nº de la factura del transportista donde viene este porte. La ficha se pondrá verde.</p>'
+      + '<p>' + esc(obraCorta(a.obra) || a.cliente || '') + '<br>Apunta la factura del transportista donde viene este porte y lo que ha cobrado. La ficha se pondrá verde.</p>'
       + '<label>Nº factura del transportista</label><input id="fNum" maxlength="30" placeholder="ej. 485" value="' + esc(t.factura || '') + '">'
+      + '<div style="display:flex;gap:10px"><div style="flex:2"><label>Precio del porte (sin IVA)</label><input id="fImp" inputmode="decimal" placeholder="ej. 350" value="' + (t.importePorte != null ? String(t.importePorte).replace('.', ',') : '') + '"></div>'
+      + '<div style="flex:1"><label>Recargo %</label><input id="fRec" inputmode="decimal" value="' + String(pct).replace('.', ',') + '"></div></div>'
+      + '<p id="fTot" style="margin:8px 0 0;font-weight:600;color:var(--ink)"></p>'
       + '<div class="err" id="fErr"></div>'
       + '<div class="acts">' + (t.factura ? '<button class="btn" id="fQuitar">Quitar factura</button>' : '<button class="btn" id="fNo">Cancelar</button>')
       + '<button class="btn primary" id="fOk">Guardar</button></div></div></div>';
+    var leer = function () {
+      var txtImp = $('fImp').value.trim(), imp = num(txtImp), rec = num($('fRec').value);
+      return { hay: !!txtImp, imp: imp, rec: rec, total: r2(imp * (1 + rec / 100)) };
+    };
+    var verTotal = function () {
+      var v = leer();
+      $('fTot').textContent = v.hay && v.imp > 0 ? 'Porte ' + euros(v.imp) + ' + recargo ' + euros(r2(v.imp * v.rec / 100)) + ' = ' + euros(v.total) : '';
+    };
+    $('fImp').oninput = verTotal; $('fRec').oninput = verTotal; verTotal();
     $('fNum').focus();
     var cerrar = function () { $('modalRoot').innerHTML = ''; ocupado = false; };
     if ($('fNo')) $('fNo').onclick = function () { cerrar(); pintarTransporte(); };
-    if ($('fQuitar')) $('fQuitar').onclick = function () { cerrar(); guardarFactura(id, ''); };
-    $('fNum').onkeydown = function (e) { if (e.key === 'Enter') $('fOk').click(); if (e.key === 'Escape') { cerrar(); pintarTransporte(); } };
+    if ($('fQuitar')) $('fQuitar').onclick = function () { cerrar(); guardarFactura(id, null); };
+    $('modalRoot').querySelectorAll('input').forEach(function (inp) { inp.onkeydown = function (e) { if (e.key === 'Enter') $('fOk').click(); if (e.key === 'Escape') { cerrar(); pintarTransporte(); } }; });
     $('fOk').onclick = function () {
-      var n = $('fNum').value.trim();
+      var n = $('fNum').value.trim(), v = leer();
       if (!n) { $('fErr').textContent = 'Escribe el número de factura.'; return; }
-      cerrar(); guardarFactura(id, n);
+      if (v.hay && !(v.imp > 0)) { $('fErr').textContent = 'El precio del porte no es un número válido.'; return; }
+      if (!(v.rec >= 0 && v.rec < 100)) { $('fErr').textContent = 'El recargo no es válido.'; return; }
+      try { localStorage.setItem(RECARGO_KEY, String(v.rec)); } catch (e) {}
+      cerrar();
+      guardarFactura(id, { factura: n, importePorte: v.hay ? r2(v.imp) : null, recargoPct: v.rec, importe: v.hay ? v.total : null });
     };
   }
-  async function guardarFactura(id, n) {
+  async function guardarFactura(id, d) {
     var alb = (datos.albaranes || []).filter(function (a) { return a.id === id; })[0];
     if (!alb || !alb.transporte) return;
     var antes = alb.transporte;
     var nuevo = Object.assign({}, antes);
-    if (n) { nuevo.factura = n; nuevo.facturaRevisada = isoHoy(); } else { delete nuevo.factura; delete nuevo.facturaRevisada; }
+    ['factura', 'facturaRevisada', 'importePorte', 'recargoPct', 'importe'].forEach(function (k) { delete nuevo[k]; });
+    if (d) {
+      nuevo.factura = d.factura; nuevo.facturaRevisada = isoHoy();
+      if (d.importe != null) { nuevo.importePorte = d.importePorte; nuevo.recargoPct = d.recargoPct; nuevo.importe = d.importe; }
+    }
     alb.transporte = nuevo;
     pintarTransporte();
     if (origen !== 'datt') return;
