@@ -154,6 +154,8 @@
   .ficha.fact .o, .ficha.fact .f { color: var(--income); }
   .ficha .pill.p-fra { background: var(--income); color: var(--surface); }
   .ficha[data-asig="1"] { cursor: pointer; }
+  .ficha.propio { background: var(--surface-2); }
+  .ficha .pill.p-prop { background: var(--border); color: var(--ink-soft); }
   .filtros { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 10px; font-size: 13px; }
   .filtros label { display: flex; align-items: center; gap: 6px; color: var(--ink-soft); }
   .filtros select { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--ink); max-width: 260px; }
@@ -242,7 +244,8 @@
   var CFG_KEY = 'panelTesoreriaCfg';
   /* Transporte: albaranes que salen como fichas (desde esta fecha) y columnas fijas */
   var TRANSPORTE_DESDE = '2026-11-01';
-  var TRANSPORTISTAS = ['TRANS JAJOMI / FERMA', 'TRANS D CRUZ', 'CAMIÓN PROPIO'];
+  var PROPIO = 'CAMIÓN PROPIO';   /* lo llevamos nosotros: nunca hay factura de transportista */
+  var TRANSPORTISTAS = ['TRANS JAJOMI / FERMA', 'TRANS D CRUZ', PROPIO];
   var DEMO_KEY = 'consolaModoPrueba';
 
   /* ===================== utilidades ===================== */
@@ -485,6 +488,7 @@
   var FILTRO_KEY = 'consolaFiltroTransporte';
   var filtro = (function () { try { return JSON.parse(localStorage.getItem(FILTRO_KEY) || 'null') || {}; } catch (e) { return {}; } })();
   if (filtro.ocultarFact == null) filtro.ocultarFact = true;
+  if (filtro.ocultarPropio == null) filtro.ocultarPropio = true;
   var guardarFiltro = function () { try { localStorage.setItem(FILTRO_KEY, JSON.stringify(filtro)); } catch (e) {} };
   var MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   var clienteDe = function (a) { return String(a.clienteCodigo || '').replace(/^0+/, '') || String(a.cliente || '').trim().toUpperCase(); };
@@ -529,17 +533,23 @@
     var nombreMes = function (m) { var p = m.split('-'); return cap(MESES[+p[1] - 1]) + ' ' + p[0]; };
     var barra = '<div class="filtros">'
       + '<label><input type="checkbox" id="fOcultar"' + (filtro.ocultarFact ? ' checked' : '') + '> Ocultar las ya facturadas</label>'
+      + '<label><input type="checkbox" id="fPropio"' + (filtro.ocultarPropio ? ' checked' : '') + '> Ocultar camión propio</label>'
       + '<label>Mes <select id="fMes"><option value="">Todos</option>' + Object.keys(meses).sort().reverse().map(function (m) { return '<option value="' + m + '"' + (filtro.mes === m ? ' selected' : '') + '>' + nombreMes(m) + '</option>'; }).join('') + '</select></label>'
       + '<label>Cliente <select id="fCli"><option value="">Todos</option>' + Object.keys(clientes).sort(function (x, y) { return clientes[x].nombre < clientes[y].nombre ? -1 : 1; }).map(function (k) { return '<option value="' + esc(k) + '"' + (filtro.cliente === k ? ' selected' : '') + '>' + esc(clientes[k].nombre) + '</option>'; }).join('') + '</select></label>';
 
-    var ocultas = 0;
+    var ocultas = 0, ocultasPropio = 0;
     var lista = todos.filter(function (a) {
       if (filtro.mes && fecha(a.fecha).slice(0, 7) !== filtro.mes) return false;
       if (filtro.cliente && clienteDe(a) !== filtro.cliente) return false;
-      if (filtro.ocultarFact && tr[a.id] && tr[a.id].factura) { ocultas++; return false; }
+      var t = tr[a.id];
+      if (filtro.ocultarPropio && t && t.transportista === PROPIO) { ocultasPropio++; return false; }
+      if (filtro.ocultarFact && t && t.factura) { ocultas++; return false; }
       return true;
     });
-    barra += ocultas ? '<span class="ocultas">' + ocultas + ' facturada' + (ocultas === 1 ? '' : 's') + ' oculta' + (ocultas === 1 ? '' : 's') + '</span>' : '';
+    var txtOcultas = [];
+    if (ocultas) txtOcultas.push(ocultas + ' facturada' + (ocultas === 1 ? '' : 's'));
+    if (ocultasPropio) txtOcultas.push(ocultasPropio + ' de camión propio');
+    barra += txtOcultas.length ? '<span class="ocultas">Ocultas: ' + txtOcultas.join(' y ') + '</span>' : '';
     barra += '</div>';
     lista.sort(function (a, b) { return (Number(numAlb(b)) || 0) - (Number(numAlb(a)) || 0); });
 
@@ -553,9 +563,11 @@
     var ficha = function (a) {
       var t = tr[a.id], f = fecha(a.fecha);
       var pill = t ? (t.tipo === 'completo' ? '<span class="pill p-ok">Camión completo</span>' : '<span class="pill p-ok">' + esc(t.palets) + ' palet' + (Number(t.palets) === 1 ? '' : 's') + '</span>') : '';
-      if (t && t.factura) pill += ' <span class="pill p-fra">Fra. ' + esc(t.factura) + '</span>';
-      var ayuda = esc(a.cliente || '') + (t ? (t.factura ? ' · Clic para cambiar o quitar la factura' : ' · Clic para apuntar la factura del transportista') : '');
-      return '<div class="ficha' + (t && t.factura ? ' fact' : '') + '" draggable="true" data-id="' + esc(a.id) + '"' + (t ? ' data-asig="1"' : '') + ' title="' + ayuda + '">'
+      var propio = t && t.transportista === PROPIO;
+      if (propio) pill += ' <span class="pill p-prop">Sin factura</span>';
+      else if (t && t.factura) pill += ' <span class="pill p-fra">Fra. ' + esc(t.factura) + '</span>';
+      var ayuda = esc(a.cliente || '') + (propio ? ' · Camión propio: no lleva factura de transportista' : t ? (t.factura ? ' · Clic para cambiar o quitar la factura' : ' · Clic para apuntar la factura del transportista') : '');
+      return '<div class="ficha' + (propio ? ' propio' : t && t.factura ? ' fact' : '') + '" draggable="true" data-id="' + esc(a.id) + '"' + (t && !propio ? ' data-asig="1"' : '') + ' title="' + ayuda + '">'
         + '<b>Alb. ' + esc(numAlb(a)) + '</b><span class="f">' + fmtFecha(f) + '</span>'
         + '<span class="o">' + esc(obraCorta(a.obra) || '—') + '</span>' + pill + '</div>';
     };
@@ -571,6 +583,7 @@
     enlazarSync();
     $('btnOtro').onclick = crearOtro;
     $('fOcultar').onchange = function () { filtro.ocultarFact = this.checked; guardarFiltro(); pintarTransporte(); };
+    $('fPropio').onchange = function () { filtro.ocultarPropio = this.checked; guardarFiltro(); pintarTransporte(); };
     $('fMes').onchange = function () { filtro.mes = this.value; guardarFiltro(); pintarTransporte(); };
     $('fCli').onchange = function () { filtro.cliente = this.value; guardarFiltro(); pintarTransporte(); };
     el.querySelectorAll('.ficha[data-asig="1"]').forEach(function (f) { f.onclick = function () { pedirFactura(f.getAttribute('data-id')); }; });
@@ -624,7 +637,7 @@
   function pedirFactura(id) {
     var a = (datos.albaranes || []).filter(function (x) { return x.id === id; })[0];
     var t = a && a.transporte;
-    if (!t || !t.transportista) return;
+    if (!t || !t.transportista || t.transportista === PROPIO) return;
     ocupado = true;
     $('modalRoot').innerHTML = '<div class="modal"><div class="box"><h3>Alb. ' + esc(numAlb(a)) + ' · ' + esc(t.transportista) + '</h3>'
       + '<p>' + esc(obraCorta(a.obra) || a.cliente || '') + '<br>Apunta el nº de la factura del transportista donde viene este porte. La ficha se pondrá verde.</p>'
